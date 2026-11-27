@@ -1,0 +1,10 @@
+# downloaded boot loaders, prepared ISO data, built installers
+data/
+dist/
+python/
+# your ISO files
+isos/*
+!isos/PUT-ISO-FILES-HERE.txt
+*.iso
+__pycache__/
+*.pyc

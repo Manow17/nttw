@@ -1,0 +1,1 @@
+﻿Copy .iso files (Windows, Ubuntu, Debian, Fedora, Arch, ...) into this folder. NTTW Netboot picks them up automatically, even while it is running.
