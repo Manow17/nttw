@@ -1,18 +1,17 @@
 NTTW NETBOOT - install an operating system without a USB stick
 ================================================================
 
-1. Put .iso files in the ISO folder (Start menu > NTTW Netboot > ISO folder).
-2. Start "NTTW Netboot" (desktop or Start menu). Click Yes on the admin prompt.
-3. Connect the other PC to the same network WITH A CABLE.
-4. Turn it on, press its boot-menu key (F12, F11, F8 or Esc) and choose
+1. Open "NTTW Netboot" (desktop or Start menu) and click YES when Windows asks.
+2. Click the operating system you want. NTTW downloads and prepares it.
+3. When it says "ready": connect the other PC to your network WITH A CABLE,
+   turn it on, tap its boot-menu key (F12, F11, F10, F8 or Esc) and choose
    "Network", "PXE" or "IPv4".
-5. Pick your OS in the blue NTTW menu.
+4. The other PC starts the installer by itself. Follow the installer.
 
-If it doesn't work:
-- Turn off Secure Boot in the other PC's BIOS/UEFI settings.
-- Enable "Network boot" / "PXE" in its BIOS/UEFI settings.
-- Windows installs ask for a login: use an account of THIS PC.
+If the other PC has no network option or shows a Secure Boot error:
+open its BIOS settings, turn OFF Secure Boot and turn ON Network/PXE boot.
 
 Try it safely first in VirtualBox:
   Start menu > NTTW Netboot > Create VirtualBox test PC
+
 More help: https://github.com/Manow17/nttw

@@ -14,9 +14,9 @@ $ProgressPreference = 'SilentlyContinue'   # makes Invoke-WebRequest much faster
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
 $Repo = 'Manow17/nttw'
-$Version = '1.0'
+$Version = '1.1'
 $PythonVersion = '3.13.3'
-$AppFiles = 'netboot.py', 'start.ps1', 'start.bat', 'uninstall.ps1', 'vbox-test-vm.ps1', 'README.md', 'INSTRUCTIONS.txt', 'LICENSE'
+$AppFiles = 'netboot.py', 'app.py', 'app.html', 'start.ps1', 'start.bat', 'uninstall.ps1', 'vbox-test-vm.ps1', 'README.md', 'INSTRUCTIONS.txt', 'LICENSE'
 
 function Write-Step($text) { Write-Host "==> $text" -ForegroundColor Cyan }
 function Get-Download($url, $dest) { Invoke-WebRequest -Uri $url -OutFile $dest -UseBasicParsing }
@@ -83,6 +83,7 @@ try {
             $s.Save()
         }
         $ps = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+        # Not hidden: the admin prompt only comes to the front for a program with a visible window.
         $startArgs = "-NoProfile -ExecutionPolicy Bypass -File `"$InstallDir\start.ps1`""
         New-Shortcut "$menu\NTTW Netboot.lnk" $ps $startArgs 'Start the network boot server' $icon
         New-Shortcut "$menu\ISO folder.lnk" "$InstallDir\isos" $null 'Put .iso files here' "$env:SystemRoot\System32\imageres.dll,3"
@@ -112,12 +113,12 @@ try {
     Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
     Write-Host ''
     Write-Host 'Installed.' -ForegroundColor Green
-    Write-Host "  1. Put .iso files in:  $InstallDir\isos"
-    Write-Host '  2. Start "NTTW Netboot" from the Start menu or desktop.'
-    Write-Host '  3. Boot the other PC from the network (F12 > Network/PXE), with a cable.'
-    Write-Host ''
     if (-not $Quiet) {
-        if ((Read-Host 'Open the ISO folder now? [Y/n]') -notmatch '^(n|no)$') { Start-Process explorer.exe "$InstallDir\isos" }
+        Write-Host ''
+        Write-Host 'NTTW Netboot is opening now. Click YES when Windows asks for permission.' -ForegroundColor Yellow
+        Write-Host 'Then pick the operating system you want to install.'
+        Start-Process powershell -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$InstallDir\start.ps1`""
+        Start-Sleep -Seconds 4
     }
 }
 catch {

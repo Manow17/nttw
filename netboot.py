@@ -44,7 +44,8 @@ from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "1.0"
+VERSION = "1.1"
+CACHE_VERSION = "1.0"   # bump only when prepared ISO data must be rebuilt
 ROOT = Path(__file__).resolve().parent
 ISO_DIR = ROOT / "isos"
 DATA = ROOT / "data"
@@ -75,6 +76,22 @@ _log_lock = threading.Lock()
 def log(tag: str, msg: str) -> None:
     with _log_lock:
         print(f"{time.strftime('%H:%M:%S')} [{tag:<5}] {msg}", flush=True)
+
+
+EVENTS: list[dict] = []          # recent client activity, shown in the app
+_events_lock = threading.Lock()
+_last_event: dict[str, float] = {}
+
+
+def event(who: str, text: str, dedupe: float = 20) -> None:
+    """Record something a network-booting PC did (deduplicated, newest last)."""
+    key, now = f"{who}|{text}", time.time()
+    with _events_lock:
+        if now - _last_event.get(key, 0) < dedupe:
+            return
+        _last_event[key] = now
+        EVENTS.append({"t": now, "who": who, "text": text})
+        del EVENTS[:-60]
 
 
 def human(n: float) -> str:
@@ -272,7 +289,7 @@ def detect(root: Path) -> dict:
     return {"type": "sanboot", "kind": "generic ISO (emulated CD, works for many but not all)"}
 
 
-def copy_tree(src: Path, dst: Path, label: str) -> None:
+def copy_tree(src: Path, dst: Path, label: str, progress=None) -> None:
     files = []
     for dirpath, _dirs, names in os.walk(src):
         for n in names:
@@ -290,6 +307,8 @@ def copy_tree(src: Path, dst: Path, label: str) -> None:
             while chunk := fi.read(8 << 20):
                 fo.write(chunk)
                 done += len(chunk)
+                if progress:
+                    progress(done, total)
                 if time.time() - last > 3:
                     last = time.time()
                     log("ISO", f"  {label}: copying {human(done)} / {human(total)} ({done * 100 // total}%)")
@@ -299,11 +318,32 @@ def copy_tree(src: Path, dst: Path, label: str) -> None:
 class Library:
     """Keeps the list of bootable entries in sync with the isos folder."""
 
+    SETTINGS = DATA / "settings.json"
+
     def __init__(self) -> None:
         self.entries: dict[str, dict] = {}
         self.busy: str | None = None
+        self.progress: float | None = None      # 0..1 while copying a big ISO
+        self.trusted: set[str] = set()          # ISOs the app placed itself (known to be complete)
         self.lock = threading.Lock()
         self.scan_lock = threading.Lock()
+        try:
+            self.default_iso: str | None = json.loads(self.SETTINGS.read_text(encoding="utf-8")).get("default_iso")
+        except (OSError, ValueError):
+            self.default_iso = None
+
+    def set_default(self, iso_name: str | None) -> None:
+        """The ISO that network-booting PCs start automatically (after a short countdown)."""
+        self.default_iso = iso_name
+        DATA.mkdir(parents=True, exist_ok=True)
+        self.SETTINGS.write_text(json.dumps({"default_iso": iso_name}), encoding="utf-8")
+
+    def default_entry(self) -> dict | None:
+        with self.lock:
+            return next((e for e in self.entries.values() if e["iso"] == self.default_iso), None)
+
+    def scan_now(self) -> None:
+        threading.Thread(target=self.scan, daemon=True).start()
 
     def snapshot(self) -> list[dict]:
         with self.lock:
@@ -337,12 +377,12 @@ class Library:
                 try:
                     entry = json.loads(meta_file.read_text(encoding="utf-8"))
                     if entry.get("iso") != iso.name or entry.get("size") != st.st_size \
-                            or entry.get("mtime") != int(st.st_mtime) or entry.get("version") != VERSION:
+                            or entry.get("mtime") != int(st.st_mtime) or entry.get("version") != CACHE_VERSION:
                         entry = None
                 except (OSError, ValueError):
                     entry = None
             if entry is None:
-                if time.time() - st.st_mtime < 10:
+                if time.time() - st.st_mtime < 10 and iso.name not in self.trusted:
                     continue   # probably still being copied into the folder; next scan
                 entry = self._prepare(eid, iso)
             if entry:
@@ -358,7 +398,8 @@ class Library:
 
     def _prepare(self, eid: str, iso: Path) -> dict | None:
         log("ISO", f"inspecting {iso.name} ...")
-        self.busy = iso.name
+        self.busy, self.progress = iso.name, None
+        prog = lambda done, total: setattr(self, "progress", done / total)  # noqa: E731
         cache = CACHE_DIR / eid
         try:
             shutil.rmtree(cache, ignore_errors=True)
@@ -371,12 +412,12 @@ class Library:
                     shutil.copyfile(p, cache / p.name)
                 if (sub := info.pop("copy_tree", None)) is not None:
                     src = root if sub == "." else ci_path(root, sub)
-                    copy_tree(src, cache / ("tree" if sub == "." else sub), iso.name)
+                    copy_tree(src, cache / ("tree" if sub == "." else sub), iso.name, prog)
                 if info["type"] == "windows":
-                    copy_tree(root, WIN_DIR / eid, iso.name)
+                    copy_tree(root, WIN_DIR / eid, iso.name, prog)
             st = iso.stat()
             entry = {"id": eid, "iso": iso.name, "label": iso.stem, "size": st.st_size,
-                     "mtime": int(st.st_mtime), "version": VERSION, **info}
+                     "mtime": int(st.st_mtime), "version": CACHE_VERSION, **info}
             (cache / "entry.json").write_text(json.dumps(entry, indent=2), encoding="utf-8")
             log("ISO", f"  ready: {iso.name}")
             return entry
@@ -387,7 +428,7 @@ class Library:
                     "mtime": int(st.st_mtime), "version": "fallback",
                     "type": "sanboot", "kind": "generic ISO (could not inspect)"}
         finally:
-            self.busy = None
+            self.busy, self.progress = None, None
 
     def watch(self, interval: float = 15) -> None:
         while True:
@@ -400,9 +441,25 @@ class Library:
 
 # --------------------------------------------------------------------------- config
 
+def usable_ips() -> list[str]:
+    """All IPv4 addresses of this PC that a network-booting PC could reach, main one first."""
+    ips = [detect_ip()] + all_ips()
+    out = []
+    for ip in ips:
+        if ip not in out and not ip.startswith(("127.", "169.254.", "0.")):
+            out.append(ip)
+    return out
+
+
 class Config:
     def __init__(self, args: argparse.Namespace) -> None:
-        self.ip: str = args.ip or detect_ip()
+        # Without --ip, serve on every network adapter at once (LAN, VirtualBox, ...).
+        self.ips: list[str] = [args.ip] if args.ip else usable_ips()
+        self.ip: str = self.ips[0]
+        if args.full_dhcp and not args.ip:
+            raise SystemExit("--full-dhcp needs --ip (the adapter of the direct cable)")
+        self.auto_timeout: int = 10      # seconds before the selected OS starts by itself
+        self.win_creds = None            # callable -> (user, password) for the Windows share, set by the app
         self.http_port: int = args.http_port
         self.dhcp_mode: str = "off" if args.no_dhcp else ("full" if args.full_dhcp else "proxy")
         self.dhcp_port: int = args.dhcp_port
@@ -422,23 +479,33 @@ class Config:
             self.pool = [str(ipaddress.ip_address(i)) for i in range(int(start), int(end) + 1)
                          if str(ipaddress.ip_address(i)) != self.ip]
 
+    def url(self, ip: str | None = None) -> str:
+        return f"http://{ip or self.ip}" + ("" if self.http_port == 80 else f":{self.http_port}")
+
     @property
     def server_url(self) -> str:
-        return f"http://{self.ip}" + ("" if self.http_port == 80 else f":{self.http_port}")
+        return self.url()
 
 
 # --------------------------------------------------------------------------- iPXE menu
 
-def render_menu(cfg: Config, lib: Library) -> str:
-    s = cfg.server_url
+def render_menu(cfg: Config, lib: Library, ip: str | None = None) -> str:
+    s = cfg.url(ip)
     entries = lib.snapshot()
+    chosen = lib.default_entry()
+    if chosen:
+        default, timeout = f"e_{chosen['id']}", cfg.auto_timeout
+    else:
+        default, timeout = "local", cfg.menu_timeout
     L = ["#!ipxe", f"set server {s}", "", ":start", f"menu NTTW network installer  ({cfg.hostname})"]
+    if chosen:
+        L.append(f"item --gap --  Starting {chosen['label']} in {timeout} seconds - or pick something else")
     if entries:
-        L.append("item --gap --  ---- Images from the isos folder ----")
+        L.append("item --gap --  ---- Ready to install ----")
         for e in entries:
             L.append(f"item e_{e['id']} {e['label']}  [{e['kind'].split(' (')[0]}]")
     else:
-        L.append("item --gap --  (no ISOs yet - put .iso files in the isos folder on the server)")
+        L.append("item --gap --  (nothing to install yet - choose an OS in the NTTW app)")
     if lib.busy:
         L.append(f"item --gap --  (still preparing {lib.busy} - choose Refresh in a minute)")
     L += ["item --gap --  ---- From the internet ----",
@@ -448,7 +515,7 @@ def render_menu(cfg: Config, lib: Library) -> str:
           "item local Boot from the local disk",
           "item shell iPXE command line",
           "item reboot Reboot",
-          f"choose --timeout {cfg.menu_timeout * 1000} --default local target || goto local",
+          f"choose --timeout {timeout * 1000} --default {default} target || goto {default}",
           "goto ${target}", ""]
 
     for e in entries:
@@ -492,30 +559,49 @@ def render_menu(cfg: Config, lib: Library) -> str:
     return "\n".join(L)
 
 
-def winpe_files(cfg: Config, entry_id: str) -> tuple[str, str]:
+def winpe_files(cfg: Config, entry_id: str, ip: str | None = None) -> tuple[str, str]:
     ini = '[LaunchApps]\r\n"install.cmd"\r\n'
-    unc = f"\\\\{cfg.ip}\\{cfg.share}"
-    cmd = "\r\n".join([
+    unc = f"\\\\{ip or cfg.ip}\\{cfg.share}"
+    creds = cfg.win_creds() if cfg.win_creds else None
+    head = [
         "@echo off",
         "title NTTW network install",
         "echo Starting the network ...",
         "wpeinit",
         "wpeutil WaitForNetwork >nul 2>&1",
         "ping -n 4 127.0.0.1 >nul",
+        "set TRIES=0",
         ":connect",
         "echo.",
-        f"echo The Windows setup files are on {unc}\\{entry_id}",
-        f"echo Sign in with an account of the computer running NTTW ({cfg.hostname}):",
-        f"echo    local account:      {cfg.hostname}\\YourName",
-        "echo    Microsoft account:  MicrosoftAccount\\you@example.com  (its password, not a PIN)",
-        "set NTTWUSER=",
-        "set /p NTTWUSER=User name: ",
-        "if not defined NTTWUSER goto connect",
-        f"net use Z: {unc} /user:%NTTWUSER% *",
-        "if errorlevel 1 (",
-        "  echo Could not connect. Check the user name, password, the share and the firewall.",
-        "  goto connect",
-        ")",
+        f"echo Connecting to the Windows setup files on {unc}\\{entry_id} ...",
+    ]
+    if creds:
+        # The app created a limited account that only exists while NTTW runs: no typing needed.
+        user, password = creds
+        login = [
+            f"net use Z: {unc} /user:{cfg.hostname}\\{user} {password} >nul",
+            "if errorlevel 1 (",
+            "  set /a TRIES+=1",
+            "  echo Could not connect yet - is NTTW still running? Trying again ...",
+            "  ping -n 6 127.0.0.1 >nul",
+            "  goto connect",
+            ")",
+        ]
+    else:
+        login = [
+            f"echo Sign in with an account of the computer running NTTW ({cfg.hostname}):",
+            f"echo    local account:      {cfg.hostname}\\YourName",
+            "echo    Microsoft account:  MicrosoftAccount\\you@example.com  (its password, not a PIN)",
+            "set NTTWUSER=",
+            "set /p NTTWUSER=User name: ",
+            "if not defined NTTWUSER goto connect",
+            f"net use Z: {unc} /user:%NTTWUSER% *",
+            "if errorlevel 1 (",
+            "  echo Could not connect. Check the user name, password, the share and the firewall.",
+            "  goto connect",
+            ")",
+        ]
+    cmd = "\r\n".join(head + login + [
         "echo Starting Windows Setup ...",
         f"if exist Z:\\{entry_id}\\setup.exe (Z:\\{entry_id}\\setup.exe) else (Z:\\{entry_id}\\sources\\setup.exe)",
         "",
@@ -583,8 +669,9 @@ def build_dhcp(req: dict, msg_type: int, server_ip: str, yiaddr: str = "0.0.0.0"
 
 
 class DHCPServer:
-    def __init__(self, cfg: Config) -> None:
+    def __init__(self, cfg: Config, ip: str | None = None) -> None:
         self.cfg = cfg
+        self.ip = ip or cfg.ip
         self.leases: dict[str, str] = {}
         self.lease_lock = threading.Lock()
 
@@ -604,7 +691,7 @@ class DHCPServer:
         if self.cfg.dhcp_mode == "proxy":
             ports.append((self.cfg.proxy_port, True))
         for port, is_proxy in ports:
-            s = self._socket(self.cfg.ip, port)
+            s = self._socket(self.ip, port)
             threading.Thread(target=self._loop, args=(s, is_proxy), daemon=True).start()
 
     def _loop(self, sock: socket.socket, is_proxy_port: bool) -> None:
@@ -627,11 +714,11 @@ class DHCPServer:
         name = ARCH_NAMES.get(arch, f"arch {arch}")
         if b"iPXE" in opts.get(77, b"") or 175 in opts:
             if ipxe_has_http(opts):
-                return f"{self.cfg.server_url}/boot.ipxe", f"{name}, iPXE running -> menu"
+                return f"{self.cfg.url(self.ip)}/boot.ipxe", f"{name}, iPXE running -> menu"
             name += ", built-in iPXE without HTTP"   # e.g. VirtualBox/vendor ROMs: chain full iPXE
         if vendor.startswith(b"HTTPClient"):
             loader = "snponly-arm64.efi" if arch in (18, 19) else self.cfg.efi_loader
-            return f"{self.cfg.server_url}/boot/{loader}", f"{name} -> {loader} over HTTP"
+            return f"{self.cfg.url(self.ip)}/boot/{loader}", f"{name} -> {loader} over HTTP"
         loader = {0: "undionly.kpxe", 7: self.cfg.efi_loader, 9: self.cfg.efi_loader,
                   11: "snponly-arm64.efi"}.get(arch)
         if loader is None:
@@ -648,7 +735,7 @@ class DHCPServer:
         mtype = opts.get(53, b"\0")[0]
         vendor = opts.get(60, b"")
         bootable = vendor.startswith((b"PXEClient", b"HTTPClient"))
-        my_ip = socket.inet_aton(self.cfg.ip)
+        my_ip = socket.inet_aton(self.ip)
         yiaddr = "0.0.0.0"
         extra: list[tuple[int, bytes]] = []
 
@@ -660,7 +747,7 @@ class DHCPServer:
                 asked = opts.get(50) or req["ciaddr"]
                 yiaddr = self._lease(req["mac"])
                 if yiaddr is None or socket.inet_aton(yiaddr) != asked:
-                    sock.sendto(build_dhcp(req, NAK, self.cfg.ip), self._dest(req, addr, False))
+                    sock.sendto(build_dhcp(req, NAK, self.ip), self._dest(req, addr, False))
                     log("DHCP", f"{req['mac']} NAK")
                     return
                 reply = ACK
@@ -702,15 +789,17 @@ class DHCPServer:
                     extra.append((43, b"\x06\x01\x08\xff"))   # PXE: skip discovery, use boot file
                 if 97 in opts:
                     extra.append((97, opts[97]))             # echo client machine id
-                extra += [(66, self.cfg.ip.encode()), (67, bootfile.encode())]
+                extra += [(66, self.ip.encode()), (67, bootfile.encode())]
         else:
             bootfile = None
 
-        pkt = build_dhcp(req, reply, self.cfg.ip, yiaddr, bootfile, extra)
+        pkt = build_dhcp(req, reply, self.ip, yiaddr, bootfile, extra)
         sock.sendto(pkt, self._dest(req, addr, is_proxy_port))
         what = {OFFER: "offer", ACK: "ack"}[reply]
         ipinfo = f" ip {yiaddr}" if yiaddr != "0.0.0.0" else ""
         log("DHCP", f"{req['mac']} {what}{ipinfo}" + (f" ({desc})" if desc else ""))
+        if bootable and reply == OFFER and "menu" not in desc:
+            event(req["mac"], f"started network boot ({desc.split(',')[0].split(' ->')[0]})")
 
     def _dest(self, req: dict, addr: tuple, is_proxy_port: bool) -> tuple:
         if is_proxy_port:
@@ -737,12 +826,12 @@ class TFTPAbort(Exception):
 
 
 class TFTPServer:
-    def __init__(self, cfg: Config, root: Path) -> None:
-        self.cfg, self.root = cfg, root
+    def __init__(self, cfg: Config, root: Path, ip: str | None = None) -> None:
+        self.cfg, self.root, self.ip = cfg, root, ip or cfg.ip
 
     def start(self) -> None:
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        s.bind((self.cfg.ip, self.cfg.tftp_port))
+        s.bind((self.ip, self.cfg.tftp_port))
         threading.Thread(target=self._loop, args=(s,), daemon=True).start()
 
     def _loop(self, sock: socket.socket) -> None:
@@ -766,7 +855,7 @@ class TFTPServer:
         opts = {parts[i].decode("ascii", "replace").lower(): parts[i + 1].decode("ascii", "replace")
                 for i in range(2, len(parts) - 1, 2) if parts[i]}
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        sock.bind((self.cfg.ip, 0))
+        sock.bind((self.ip, 0))
         try:
             path = safe_join(self.root, filename)
             if path is None or not path.is_file():
@@ -808,6 +897,7 @@ class TFTPServer:
                         break
                     block += 1
             log("TFTP", f"{client[0]} {filename}: sent {human(sent)}")
+            event(client[0], "received the NTTW boot loader")
         except TFTPAbort as e:
             log("TFTP", f"{client[0]} {filename}: client aborted ({e})")
         except TimeoutError:
@@ -847,6 +937,7 @@ class HTTPHandler(BaseHTTPRequestHandler):
     server_version = f"NTTW-netboot/{VERSION}"
     cfg: Config
     lib: Library
+    app = None    # the OS-picker app (app.py) when running `netboot.py app`
 
     def do_GET(self) -> None:
         self._route(head=False)
@@ -854,9 +945,24 @@ class HTTPHandler(BaseHTTPRequestHandler):
     def do_HEAD(self) -> None:
         self._route(head=True)
 
+    def do_POST(self) -> None:
+        if self.app and self.path.startswith("/api/"):
+            return self.app.handle(self, "POST")
+        self.send_error(405)
+
+    @property
+    def local_ip(self) -> str:
+        """The address of this PC on the adapter the request arrived on."""
+        try:
+            return self.connection.getsockname()[0]
+        except OSError:
+            return self.cfg.ip
+
     def log_request(self, code="-", size="-") -> None:
         # SAN boots make thousands of range requests, and iPXE probes autoexec.ipxe; keep the log readable
-        if str(code) != "206" and not self.path.endswith("autoexec.ipxe"):
+        # The app window polls /api/state every second; that is not worth logging either.
+        if str(code) != "206" and not self.path.endswith("autoexec.ipxe") \
+                and not (self.path.startswith(("/api/", "/app")) and str(code) == "200"):
             log("HTTP", f"{self.client_address[0]} {self.command} {self.path} {code}")
 
     def log_message(self, fmt: str, *args) -> None:
@@ -864,22 +970,34 @@ class HTTPHandler(BaseHTTPRequestHandler):
 
     def _route(self, head: bool) -> None:
         path = urllib.parse.unquote(urllib.parse.urlsplit(self.path).path)
+        who = self.client_address[0]
+        if self.app and (path == "/app" or path.startswith("/api/")):
+            return self.app.handle(self, "HEAD" if head else "GET")
         if path in ("/", "/index.html"):
             return self._send_bytes(self._status_page().encode(), "text/html; charset=utf-8", head)
         if path == "/boot.ipxe":
-            return self._send_bytes(render_menu(self.cfg, self.lib).encode(), "text/plain", head)
+            chosen = self.lib.default_entry()
+            event(who, f"is starting {chosen['label']} automatically" if chosen else "is showing the NTTW menu")
+            return self._send_bytes(render_menu(self.cfg, self.lib, self.local_ip).encode(), "text/plain", head)
         if path == "/winpe/winpeshl.ini":
-            return self._send_bytes(winpe_files(self.cfg, "")[0].encode(), "text/plain", head)
+            return self._send_bytes(winpe_files(self.cfg, "", self.local_ip)[0].encode(), "text/plain", head)
         if m := re.fullmatch(r"/winpe/install-([a-z0-9-]+)\.cmd", path):
             if self.lib.get(m.group(1)):
-                return self._send_bytes(winpe_files(self.cfg, m.group(1))[1].encode(), "text/plain", head)
+                body = winpe_files(self.cfg, m.group(1), self.local_ip)[1].encode()
+                return self._send_bytes(body, "text/plain", head)
         if m := re.fullmatch(r"/iso/([a-z0-9-]+)\.iso", path):
             if e := self.lib.get(m.group(1)):
+                if not head:
+                    event(who, f"is loading {e['label']} into memory (takes a minute or two)"
+                          if not self.headers.get("Range") else f"is booting {e['label']} from the network", 600)
                 return self._send_file(ISO_DIR / e["iso"], head)
         roots = {"boot": BOOT_DIR, "cache": CACHE_DIR, "windows": WIN_DIR}
         first, _, rest = path.lstrip("/").partition("/")
         if first in roots and rest and (p := safe_join(roots[first], rest)) and p.is_file() \
                 and p.name != "entry.json":
+            if first in ("cache", "windows") and not head and (e := self.lib.get(rest.split("/")[0])):
+                if p.name.lower() in (Path(e.get("kernel", "")).name.lower(), "boot.wim"):
+                    event(who, f"is loading {e['label']}" + (" (Windows Setup)" if first == "windows" else ""))
             return self._send_file(p, head)
         self.send_error(404)
 
@@ -953,7 +1071,7 @@ network and choose <i>Network boot / PXE / IPv4</i> in its boot menu.</p>{busy}
 # --------------------------------------------------------------------------- main
 
 def add_server_args(p: argparse.ArgumentParser) -> None:
-    p.add_argument("--ip", help="address of this computer to serve on (default: auto-detect)")
+    p.add_argument("--ip", help="serve on this one address only (default: every network adapter)")
     p.add_argument("--http-port", type=int, default=8080, help="HTTP port (default 8080)")
     p.add_argument("--full-dhcp", action="store_true",
                    help="hand out IP addresses too - ONLY for a direct cable / network without a router")
@@ -972,46 +1090,74 @@ def add_server_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--tftp-port", type=int, default=69, help=argparse.SUPPRESS)
 
 
-def cmd_serve(args: argparse.Namespace) -> int:
-    cfg = Config(args)
-    if not all((BOOT_DIR / n).exists() for n in REQUIRED):
-        log("SETUP", "boot loaders not found - downloading them once")
-        if not download_boot_files():
-            log("SETUP", "could not download the required boot loaders; check the internet connection")
-            return 1
+STOP = threading.Event()
 
-    lib = Library()
+
+def start_servers(cfg: Config, lib: Library) -> ThreadingHTTPServer | None:
+    """Start HTTP once and DHCP + TFTP on every adapter. Returns None if nothing could start."""
     HTTPHandler.cfg, HTTPHandler.lib = cfg, lib
     try:
         httpd = ThreadingHTTPServer(("", cfg.http_port), HTTPHandler)
-        httpd.daemon_threads = True
-        TFTPServer(cfg, BOOT_DIR).start()
-        if cfg.dhcp_mode != "off":
-            DHCPServer(cfg).start()
     except OSError as e:
-        log("ERROR", f"could not open a network port: {e}")
-        log("ERROR", "is another DHCP/TFTP server running (Internet Connection Sharing, "
-                     "Tftpd64, WDS, a second copy of this tool)?")
-        return 1
+        log("ERROR", f"could not open HTTP port {cfg.http_port}: {e} (is NTTW already running?)")
+        return None
+    httpd.daemon_threads = True
+    serving = []
+    for ip in cfg.ips:
+        try:
+            TFTPServer(cfg, BOOT_DIR, ip).start()
+            if cfg.dhcp_mode != "off":
+                DHCPServer(cfg, ip).start()
+            serving.append(ip)
+        except OSError as e:
+            log("WARN", f"cannot serve on {ip}: {e}")
+    if not serving:
+        log("ERROR", "could not open the DHCP/TFTP ports on any adapter - is another DHCP/TFTP "
+                     "server running (mobile hotspot, Tftpd64, WDS, a second copy of NTTW)?")
+        return None
+    cfg.ips = serving
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     threading.Thread(target=lib.watch, daemon=True).start()
+    return httpd
 
-    others = [ip for ip in all_ips() if ip != cfg.ip]
+
+def ensure_boot_files() -> bool:
+    if all((BOOT_DIR / n).exists() for n in REQUIRED):
+        return True
+    log("SETUP", "boot loaders not found - downloading them once")
+    if download_boot_files():
+        return True
+    log("SETUP", "could not download the required boot loaders; check the internet connection")
+    return False
+
+
+def cmd_serve(args: argparse.Namespace) -> int:
+    cfg = Config(args)
+    if not ensure_boot_files():
+        return 1
+    lib = Library()
+    if not start_servers(cfg, lib):
+        return 1
     print()
-    print(f"  NTTW Netboot {VERSION} running on {cfg.ip}")
+    print(f"  NTTW Netboot {VERSION} running on {', '.join(cfg.ips)}")
     print(f"  DHCP: {cfg.dhcp_mode}" + (f", pool {cfg.pool[0]} - {cfg.pool[-1]}" if cfg.pool else "")
-          + f" | TFTP: {cfg.tftp_port} | HTTP: {cfg.server_url}")
+          + f" | TFTP: {cfg.tftp_port} | HTTP port: {cfg.http_port}")
     print(f"  ISO folder: {ISO_DIR}")
-    if others:
-        print(f"  Other addresses on this PC: {', '.join(others)} (use --ip to pick one)")
     print("  Boot the other computer from the network (PXE). Press Ctrl+C to stop.")
     print()
     try:
-        while True:
-            time.sleep(3600)
+        while not STOP.wait(3600):
+            pass
     except KeyboardInterrupt:
         print("\nStopped.")
     return 0
+
+
+def cmd_app(args: argparse.Namespace) -> int:
+    """Run the server together with the OS-picker app (app.py + app.html)."""
+    sys.path.insert(0, str(ROOT))     # the embedded Python does not add the script folder itself
+    import app as nttw_app
+    return nttw_app.run(args, sys.modules[__name__])
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1024,7 +1170,13 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("scan", help="inspect the ISOs in the isos folder and list them")
     p_menu = sub.add_parser("menu", help="print the generated iPXE menu")
     add_server_args(p_menu)
+    p_app = sub.add_parser("app", help="run the server with the OS-picker app window")
+    add_server_args(p_app)
+    p_app.add_argument("--token", help="secret the app window uses (start.ps1 passes it)")
+    p_app.add_argument("--no-window", action="store_true", help="do not open the app window")
     args = ap.parse_args(argv)
+    if args.cmd == "app":
+        return cmd_app(args)
 
     if args.cmd == "setup":
         return 0 if download_boot_files(args.force) else 1

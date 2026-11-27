@@ -14,24 +14,32 @@ Or paste this into PowerShell:
 irm https://raw.githubusercontent.com/Manow17/nttw/main/install.ps1 | iex
 ```
 
-You don't need anything else; the installer brings its own Python.
+You don't need anything else; the installer brings its own Python. When it finishes, the
+NTTW app opens.
 
 ## Use
 
-1. Put `.iso` files in the ISO folder (**Start menu > NTTW Netboot > ISO folder**).
-2. Start **NTTW Netboot** and click **Yes** on the admin prompt.
-3. Connect the other PC to the same network **with a cable**.
-4. Turn it on, press its boot-menu key (**F12**, F11, F8 or Esc) and choose **Network / PXE**.
-5. Pick your OS in the blue NTTW menu.
+1. Open **NTTW Netboot** and click **Yes** when Windows asks.
+2. Click the operating system you want: **Ubuntu**, **Linux Mint**, **Debian**, or
+   **Windows 11**. NTTW downloads it (checked against the official checksum) and prepares it.
+   ISO files already in your Downloads folder show up too.
+3. When the app says **ready**, connect the other PC to your network **with a cable**. Turn it
+   on, tap its boot-menu key (**F12**, F11, F10, F8 or Esc), and choose **Network / PXE**.
+4. The other PC starts the installer by itself.
 
 **Doesn't boot?** Turn off **Secure Boot** and turn on **Network boot / PXE** in the other PC's
 BIOS/UEFI settings.
 
+For Windows 11, Microsoft only allows downloads from its website. Click **Get it from
+Microsoft** in the app, download the ISO, and NTTW picks it up from your Downloads folder.
+Windows Setup then connects to your PC by itself, through a limited account that NTTW enables
+only while it runs.
+
 ## Try it in VirtualBox first
 
-Run **Start menu > NTTW Netboot > Create VirtualBox test PC**. This creates the VM
-**NTTW Test PC**, which has no ISO attached and boots from the network. Start NTTW with the
-command the script prints, then start the VM.
+Run **Start menu > NTTW Netboot > Create VirtualBox test PC**, then start the VM **NTTW Test PC**
+in VirtualBox. NTTW serves every network adapter at once, including VirtualBox's, so the VM
+boots the OS you picked.
 
 ---
 
@@ -41,7 +49,7 @@ command the script prints, then start the VM.
 
 | ISO | How it boots |
 |---|---|
-| **Windows 10 / 11** | Setup starts over the network and reads its files from a share on your PC. When it asks for a login, use an account of **your PC** (`PCNAME\user`, or `MicrosoftAccount\you@example.com` with the account password, not a PIN). |
+| **Windows 10 / 11** | Setup starts over the network and reads its files from a read-only share on your PC. It signs in with the limited `NTTW-Installer` account, which gets a new password every run and is disabled when NTTW stops. The first time, NTTW copies the ISO's contents (about 8 GB). |
 | **Ubuntu, Mint, Pop!_OS, Zorin...** | The ISO is loaded into RAM, so the PC needs more RAM than the ISO size. |
 | **Debian Live, Kali, Arch, Fedora, Rocky, Alma** | Each boots with its own network method. |
 | **Other ISOs** | Shown to the PC as a CD drive. Works for many, not all. |

@@ -11,7 +11,8 @@ if ($RemoveFiles -and ((Test-Path (Join-Path $here '.git')) -or -not (Test-Path 
 $principal = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
 $isAdmin = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 $needAdmin = [bool](Get-NetFirewallRule -Group 'NTTW Netboot' -ErrorAction SilentlyContinue) -or
-             [bool](Get-CimInstance Win32_Share -Filter "Name='$ShareName'" -ErrorAction SilentlyContinue)
+             [bool](Get-CimInstance Win32_Share -Filter "Name='$ShareName'" -ErrorAction SilentlyContinue) -or
+             [bool](Get-LocalUser -Name 'NTTW-Installer' -ErrorAction SilentlyContinue)
 if (-not $isAdmin -and $needAdmin) {
     $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"", '-ShareName', $ShareName)
     if ($RemoveFiles) { $argList += '-RemoveFiles' }
@@ -38,6 +39,12 @@ if ($needAdmin) {
     if (Get-SmbShare -Name $ShareName -ErrorAction SilentlyContinue) {
         Remove-SmbShare -Name $ShareName -Force
         Write-Host "  removed share $ShareName"
+    }
+    if (Get-LocalUser -Name 'NTTW-Installer' -ErrorAction SilentlyContinue) {
+        Remove-LocalUser -Name 'NTTW-Installer'
+        Remove-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\SpecialAccounts\UserList' `
+            -Name 'NTTW-Installer' -ErrorAction SilentlyContinue
+        Write-Host '  removed the NTTW-Installer account'
     }
 }
 

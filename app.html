@@ -1,0 +1,277 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NTTW Netboot</title>
+<style>
+:root {
+  --bg: #f4f5f7; --panel: #ffffff; --ink: #16181d; --muted: #5d6470; --line: #e3e6eb;
+  --accent: #2f6fed; --accent-ink: #ffffff; --ok: #1f8a4c; --ok-bg: #e7f6ee; --warn: #9a5b00; --warn-bg: #fff4e0;
+  --bad: #b3261e; --bad-bg: #fdecea; --track: #e7eaef; --shadow: 0 1px 2px rgba(16,24,40,.06), 0 1px 3px rgba(16,24,40,.08);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #111317; --panel: #1a1d23; --ink: #eceef2; --muted: #a2a9b5; --line: #2b3038;
+    --accent: #5b8cff; --accent-ink: #0b0d10; --ok: #4cc685; --ok-bg: #13281d; --warn: #f0b45a; --warn-bg: #2b2112;
+    --bad: #ff8a80; --bad-bg: #2d1615; --track: #2b3038; --shadow: none;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.45 "Segoe UI", system-ui, sans-serif; }
+header { display: flex; align-items: center; gap: 14px; padding: 20px 28px 8px; }
+header svg { flex: none; }
+h1 { font-size: 22px; margin: 0; letter-spacing: -.01em; }
+header p { margin: 2px 0 0; color: var(--muted); }
+main { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(300px, 1fr); gap: 20px; padding: 16px 28px 24px; align-items: start; }
+@media (max-width: 860px) { main { grid-template-columns: 1fr; padding: 12px 16px; } header { padding: 16px 16px 4px; } }
+section.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 18px 20px; box-shadow: var(--shadow); }
+h2 { font-size: 16px; margin: 0 0 12px; display: flex; align-items: center; gap: 10px; }
+.step { display: inline-grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; background: var(--accent); color: var(--accent-ink); font-size: 14px; font-weight: 700; }
+h3.sub { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 18px 0 8px; font-weight: 600; }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 12px; }
+.card { border: 1px solid var(--line); border-radius: 12px; padding: 14px; display: flex; flex-direction: column; gap: 6px; min-height: 172px; }
+.card.selected { border-color: var(--ok); box-shadow: 0 0 0 1px var(--ok) inset; }
+.card .name { font-weight: 650; font-size: 16px; display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+.chip { font-size: 12px; color: var(--muted); font-weight: 500; }
+.blurb { color: var(--muted); font-size: 13.5px; flex: 1; }
+.meta { font-size: 12.5px; color: var(--muted); }
+.actions { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 4px; }
+button { font: inherit; border: 0; border-radius: 9px; padding: 8px 14px; cursor: pointer; background: var(--accent); color: var(--accent-ink); font-weight: 600; }
+button.secondary { background: transparent; color: var(--accent); padding: 8px 4px; }
+button.quiet { background: transparent; color: var(--muted); padding: 4px 2px; font-weight: 500; font-size: 13px; }
+button:disabled { opacity: .55; cursor: default; }
+button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.badge { display: inline-flex; align-items: center; gap: 6px; color: var(--ok); font-weight: 650; }
+.bar { height: 8px; background: var(--track); border-radius: 99px; overflow: hidden; width: 100%; }
+.bar > i { display: block; height: 100%; background: var(--accent); border-radius: 99px; transition: width .6s; }
+.bar.indef > i { width: 35% !important; animation: slide 1.3s infinite ease-in-out; }
+@keyframes slide { 0% { margin-left: -35%; } 100% { margin-left: 100%; } }
+.progress-text { font-size: 12.5px; color: var(--muted); }
+.err { color: var(--bad); font-size: 13px; }
+.note { border-radius: 10px; padding: 10px 12px; font-size: 13.5px; margin-top: 12px; }
+.note.ok { background: var(--ok-bg); color: var(--ok); }
+.note.warn { background: var(--warn-bg); color: var(--warn); }
+.note.bad { background: var(--bad-bg); color: var(--bad); }
+.empty { color: var(--muted); font-size: 14px; }
+.ready-title { font-size: 18px; font-weight: 700; color: var(--ok); margin: 0 0 10px; }
+ol.howto { margin: 0; padding-left: 22px; display: grid; gap: 8px; }
+ol.howto b { font-weight: 650; }
+kbd { font: 12px/1 "Segoe UI", system-ui; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 5px; padding: 2px 5px; background: var(--bg); }
+.activity { margin-top: 18px; border-top: 1px solid var(--line); padding-top: 14px; }
+.activity ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; font-size: 13.5px; }
+.activity li { display: flex; gap: 10px; }
+.activity .when { color: var(--muted); min-width: 64px; font-variant-numeric: tabular-nums; }
+.pulse { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--ok); margin-right: 8px; animation: pulse 1.6s infinite; }
+@keyframes pulse { 50% { opacity: .25; } }
+footer { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; padding: 0 28px 24px; color: var(--muted); font-size: 13px; }
+#stopped { position: fixed; inset: 0; background: var(--bg); display: none; place-items: center; text-align: center; padding: 24px; }
+#stopped.on { display: grid; }
+</style>
+</head>
+<body>
+<header>
+  <svg width="40" height="40" viewBox="0 0 40 40" aria-hidden="true">
+    <rect width="40" height="40" rx="10" fill="var(--accent)"/>
+    <rect x="9" y="10" width="22" height="14" rx="2.5" fill="none" stroke="var(--accent-ink)" stroke-width="2.4"/>
+    <path d="M20 24v5M13 31h14" stroke="var(--accent-ink)" stroke-width="2.4" stroke-linecap="round"/>
+  </svg>
+  <div>
+    <h1>NTTW Netboot</h1>
+    <p>Install an operating system on another PC, with no USB stick.</p>
+  </div>
+</header>
+
+<main>
+  <section class="panel">
+    <h2><span class="step">1</span> Choose what to install</h2>
+    <div id="catalog" class="grid"></div>
+    <div id="others-wrap"></div>
+    <div id="found-wrap"></div>
+  </section>
+
+  <section class="panel" id="step2-panel">
+    <h2><span class="step">2</span> Start the other PC from the network</h2>
+    <div id="step2"></div>
+    <div class="activity">
+      <h3 class="sub" style="margin-top:0">What's happening</h3>
+      <div id="activity"></div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <span id="adapters"></span>
+  <span>
+    <button class="quiet" data-act="open" data-what="isos">Open ISO folder</button>
+    &nbsp;
+    <button class="quiet" data-act="quit">Stop NTTW</button>
+  </span>
+</footer>
+
+<div id="stopped">
+  <div>
+    <h1>NTTW is not running</h1>
+    <p style="color:var(--muted)">Start <b>NTTW Netboot</b> again from the Start menu or the desktop.</p>
+  </div>
+</div>
+
+<script>
+const token = new URLSearchParams(location.hash.slice(1)).get("t") || "";
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
+const gb = (n) => n >= 1e9 ? (n / 1073741824).toFixed(1) + " GB" : Math.round(n / 1048576) + " MB";
+let S = null, failures = 0, stopping = false;
+
+async function api(path, body) {
+  const r = await fetch("/api/" + path, {
+    method: body ? "POST" : "GET",
+    headers: {"X-NTTW-Token": token, "Content-Type": "application/json"},
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const data = await r.json().catch(() => ({ok: false, error: "HTTP " + r.status}));
+  if (body && data.ok === false) alert(data.error || "Something went wrong.");
+  return data;
+}
+
+function set(id, html) { const el = $(id); if (el && el.__html !== html) { el.innerHTML = html; el.__html = html; } }
+
+function bar(frac, label) {
+  const indef = frac == null;
+  return `<div class="bar ${indef ? "indef" : ""}"><i style="width:${indef ? 35 : Math.max(2, frac * 100).toFixed(1)}%"></i></div>
+          <div class="progress-text">${esc(label)}</div>`;
+}
+
+function jobView(j) {
+  if (j.state === "downloading") {
+    const f = j.total ? j.done / j.total : null;
+    const speed = j.speed ? ` · ${(j.speed / 1048576).toFixed(1)} MB/s` : "";
+    return bar(f, j.total ? `Downloading ${Math.floor(f * 100)}% · ${gb(j.done)} of ${gb(j.total)}${speed}` : "Starting download…");
+  }
+  if (j.state === "verifying") return bar(j.total ? j.done / j.total : null, "Checking the download is complete and genuine…");
+  if (j.state === "copying") return bar(j.total ? j.done / j.total : null, "Copying into NTTW…");
+  if (j.state === "error") return `<div class="err">${esc(j.error)}</div>`;
+  return "";
+}
+
+function isoActions(iso) {
+  if (iso.state === "preparing")
+    return bar(iso.progress, iso.progress != null ? `Getting it ready… ${Math.floor(iso.progress * 100)}%` : "Getting it ready…");
+  if (iso.selected)
+    return `<span class="badge">✓ Selected</span><button class="quiet" data-act="remove" data-iso="${esc(iso.iso)}">Remove</button>`;
+  return `<button data-act="select" data-iso="${esc(iso.iso)}">Install this</button><button class="quiet" data-act="remove" data-iso="${esc(iso.iso)}">Remove</button>`;
+}
+
+function catalogCard(c) {
+  let act = "";
+  if (c.iso) act = isoActions(c.iso);
+  else if (c.job && c.job.state !== "done" && c.job.state !== "error") act = jobView(c.job);
+  else if (c.id === "windows") {
+    act = (c.job && c.job.state === "error" ? jobView(c.job) : "") + (c.found
+      ? `<button data-act="use" data-path="${esc(c.found.path)}">Use this</button>
+         <span class="meta">Found ${esc(c.found.name)} on this PC</span>`
+      : `<button data-act="open" data-what="microsoft">Get it from Microsoft</button>
+         <span class="meta">Choose “Download Windows 11 Disk Image (ISO)”. It shows up here by itself when the download finishes.</span>`);
+  } else if (c.found)
+    act = (c.job && c.job.state === "error" ? jobView(c.job) : "") +
+      `<button data-act="use" data-path="${esc(c.found.path)}">Use this</button>
+       <span class="meta">Found ${esc(c.found.name)} on this PC, no download needed</span>`;
+  else if (c.available)
+    act = (c.job && c.job.state === "error" ? jobView(c.job) : "") + `<button data-act="download" data-id="${c.id}">Download${c.size ? " · " + gb(c.size) : ""}</button>`;
+  else if (c.error) act = `<div class="err">Can't reach the download site right now.</div>`;
+  else act = `<span class="meta">Checking for the newest version…</span>`;
+  const selected = c.iso && c.iso.selected;
+  return `<div class="card ${selected ? "selected" : ""}">
+    <div class="name">${esc(c.name)} <span class="chip">${esc(c.version)}</span></div>
+    <div class="blurb">${esc(c.blurb)}</div>
+    <div class="meta">The other PC needs ${c.ram} GB+ memory</div>
+    <div class="actions">${act}</div></div>`;
+}
+
+function isoCard(iso) {
+  return `<div class="card ${iso.selected ? "selected" : ""}">
+    <div class="name">${esc(iso.label)}</div>
+    <div class="blurb">${esc(iso.iso)}${iso.kind ? "<br>" + esc(iso.kind) : ""}</div>
+    <div class="meta">${gb(iso.size)}</div>
+    <div class="actions">${isoActions(iso)}</div></div>`;
+}
+
+function foundCard(f) {
+  const act = f.job && f.job.state !== "error" ? jobView(f.job) : (f.job ? jobView(f.job) : "") + `<button data-act="use" data-path="${esc(f.path)}">Use this</button>`;
+  return `<div class="card">
+    <div class="name">${esc(f.label)}</div>
+    <div class="blurb">${esc(f.path)}</div>
+    <div class="meta">${gb(f.size)}</div>
+    <div class="actions">${act}</div></div>`;
+}
+
+function step2() {
+  const sel = S.selected;
+  if (!sel.iso) return `<p class="empty">Choose an operating system on the left. When it's ready, this side tells you what to do on the other PC.</p>`;
+  if (!sel.ready) return `<p><b>${esc(sel.label)}</b> is being prepared. This can take a few minutes.</p>`;
+  let windows = "";
+  if (sel.windows) {
+    const sh = S.share;
+    windows = sh.state === "ok" ? `<div class="note ok">Windows Setup connects to this PC by itself. No password needed.</div>`
+      : sh.state === "needs-admin" ? `<div class="note warn">Windows needs NTTW to run with admin rights. Close NTTW and start it again from the Start menu, then click <b>Yes</b>.</div>`
+      : sh.state === "error" ? `<div class="note bad">Could not set up the Windows share: ${esc(sh.error)}</div>`
+      : `<div class="note">Setting up the Windows share…</div>`;
+  }
+  return `<p class="ready-title">✓ ${esc(sel.label)} is ready</p>
+    <ol class="howto">
+      <li>Connect the other PC to the same router or network as this PC, <b>with a network cable</b>.</li>
+      <li>Turn it on and keep tapping its boot-menu key: <kbd>F12</kbd> <kbd>F11</kbd> <kbd>F10</kbd> <kbd>F8</kbd> or <kbd>Esc</kbd> (it depends on the brand).</li>
+      <li>In the boot menu, choose <b>Network</b>, <b>PXE</b> or <b>IPv4</b>.</li>
+      <li>${esc(sel.label)} starts by itself after ${S.timeout} seconds. Then follow its installer.</li>
+    </ol>${windows}
+    <div class="note warn">No network option, or a “Secure Boot” error? Open the PC's BIOS settings, turn <b>off Secure Boot</b> and turn <b>on Network/PXE boot</b>.</div>`;
+}
+
+function activity() {
+  if (!S.events.length)
+    return `<p class="empty"><span class="pulse"></span>Waiting for a PC to start from the network…</p>`;
+  const ago = (s) => s < 60 ? "just now" : s < 3600 ? Math.floor(s / 60) + " min ago" : Math.floor(s / 3600) + " h ago";
+  return `<ul>${S.events.map((e) => `<li><span class="when">${ago(e.ago)}</span><span>PC ${esc(e.who)} ${esc(e.text)}</span></li>`).join("")}</ul>`;
+}
+
+function render() {
+  set("catalog", S.catalog.map(catalogCard).join(""));
+  set("others-wrap", S.others.length ? `<h3 class="sub">Also ready</h3><div class="grid">${S.others.map(isoCard).join("")}</div>` : "");
+  set("found-wrap", S.found.length ? `<h3 class="sub">Found on this PC</h3><div class="grid">${S.found.map(foundCard).join("")}</div>` : "");
+  set("step2", step2());
+  set("activity", activity());
+  set("adapters", "Listening on " + S.adapters.map((a) => esc(a.name ? `${a.name} (${a.ip})` : a.ip)).join(", "));
+}
+
+async function tick() {
+  try {
+    const r = await fetch("/api/state", {headers: {"X-NTTW-Token": token}});
+    if (!r.ok) throw new Error(r.status);
+    S = await r.json(); failures = 0; $("stopped").classList.remove("on"); render();
+  } catch (e) {
+    if (++failures > 3 || stopping) $("stopped").classList.add("on");
+  }
+}
+
+document.addEventListener("click", async (ev) => {
+  const b = ev.target.closest("[data-act]");
+  if (!b) return;
+  const act = b.dataset.act;
+  if (act === "remove" && !confirm("Remove this ISO from NTTW? (If it was found on your PC, the original file stays where it is.)")) return;
+  if (act === "quit") {
+    if (!confirm("Stop NTTW? PCs that are installing from it right now will fail.")) return;
+    stopping = true;
+  }
+  b.disabled = true;
+  const body = {download: {id: b.dataset.id}, use: {path: b.dataset.path}, select: {iso: b.dataset.iso},
+                remove: {iso: b.dataset.iso}, open: {what: b.dataset.what}, quit: {}}[act];
+  await api(act, body).catch(() => {});
+  b.disabled = false;
+  tick();
+});
+
+tick();
+setInterval(tick, 1000);
+</script>
+</body>
+</html>
