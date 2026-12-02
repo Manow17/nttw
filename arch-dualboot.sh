@@ -135,9 +135,37 @@ ok "EFI partition $ESP has room for the startup menu (${ESP_FREE_MIB} MB free)"
 
 say "Checking the internet connection ..."
 STEP="checking the internet connection"
-for _ in $(seq 1 30); do ping -c1 -W2 archlinux.org >/dev/null 2>&1 && break; sleep 2; done
-ping -c1 -W3 archlinux.org >/dev/null 2>&1 || stop_here "No internet. Arch downloads its programs while installing.
-Connect this PC's network cable to your router and network-boot again."
+have_internet() { ping -c1 -W3 archlinux.org >/dev/null 2>&1; }
+SSID=""; WPASS=""
+for _ in $(seq 1 10); do have_internet && break; sleep 2; done
+if ! have_internet; then
+    # e.g. a cable straight from the NTTW PC: no internet on it, so use this PC's Wi-Fi instead.
+    WIFI=""
+    for d in /sys/class/net/*; do
+        if [[ -d "$d/wireless" ]]; then WIFI="${d##*/}"; break; fi
+    done
+    [[ -n "$WIFI" ]] || stop_here "No internet over the cable, and no Wi-Fi adapter was found.
+Arch downloads its programs while installing. Connect this PC's cable to your router and network-boot again."
+    warn "No internet over the cable - let's use Wi-Fi for the downloads."
+    rfkill unblock wifi 2>/dev/null || true
+    systemctl start iwd 2>/dev/null || true
+    sleep 2
+    for attempt in 1 2 3; do
+        iwctl station "$WIFI" scan >/dev/null 2>&1 || true
+        sleep 4
+        printf '\n  Wi-Fi networks nearby:\n'
+        iwctl station "$WIFI" get-networks 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g' || true
+        read -rp "  Wi-Fi name (exactly as shown): " SSID
+        read -rsp "  Wi-Fi password: " WPASS; echo
+        if iwctl --passphrase "$WPASS" station "$WIFI" connect "$SSID" >/dev/null 2>&1; then
+            for _ in $(seq 1 15); do have_internet && break; sleep 2; done
+            have_internet && break
+        fi
+        warn "Could not get online with \"$SSID\". Check the name and the password (attempt $attempt of 3)."
+    done
+    have_internet || stop_here "Still no internet over Wi-Fi. Arch downloads its programs while installing."
+    ok "Connected to Wi-Fi \"$SSID\""
+fi
 ok "Internet works"
 
 # ---------------------------------------------------------------------------- questions
@@ -242,6 +270,31 @@ arch-chroot /mnt passwd -l root >/dev/null
 echo '%wheel ALL=(ALL:ALL) ALL' > /mnt/etc/sudoers.d/10-wheel
 chmod 440 /mnt/etc/sudoers.d/10-wheel
 arch-chroot /mnt systemctl enable NetworkManager sddm bluetooth >/dev/null 2>&1
+if [[ -n "$SSID" ]]; then
+    # Remember the Wi-Fi used for the install, so the new Arch is online without a cable.
+    mkdir -p /mnt/etc/NetworkManager/system-connections
+    cat > /mnt/etc/NetworkManager/system-connections/install-wifi.nmconnection <<EOF
+[connection]
+id=$SSID
+type=wifi
+
+[wifi]
+mode=infrastructure
+ssid=$SSID
+
+[wifi-security]
+key-mgmt=wpa-psk
+psk=$WPASS
+
+[ipv4]
+method=auto
+
+[ipv6]
+method=auto
+EOF
+    chmod 600 /mnt/etc/NetworkManager/system-connections/install-wifi.nmconnection
+fi
+unset WPASS
 
 STEP="adding the startup menu"
 ESP_UUID="$(blkid -o value -s UUID "$ESP")"
