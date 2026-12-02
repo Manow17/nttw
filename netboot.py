@@ -44,7 +44,7 @@ from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "1.1"
+VERSION = "1.2"
 CACHE_VERSION = "1.0"   # bump only when prepared ISO data must be rebuilt
 ROOT = Path(__file__).resolve().parent
 ISO_DIR = ROOT / "isos"
@@ -272,7 +272,8 @@ def detect(root: Path) -> dict:
         initrds = [f"arch/boot/{n}" for n in initrds] + ["arch/boot/x86_64/initramfs-linux.img"]
         return {"type": "arch", "kind": "Arch Linux live",
                 "copy_tree": "arch", "kernel": "arch/boot/x86_64/vmlinuz-linux", "initrds": initrds,
-                "args": "archisobasedir=arch archiso_http_srv={cache}/ ip=dhcp"}
+                # BOOTIF (filled in by iPXE) makes Arch use the network card it booted from.
+                "args": "archisobasedir=arch archiso_http_srv={cache}/ ip=dhcp BOOTIF=01-${{netX/mac:hexhyp}}"}
 
     px, pxi = f("images", "pxeboot", "vmlinuz"), f("images", "pxeboot", "initrd.img")
     if px and pxi:
@@ -327,16 +328,35 @@ class Library:
         self.trusted: set[str] = set()          # ISOs the app placed itself (known to be complete)
         self.lock = threading.Lock()
         self.scan_lock = threading.Lock()
+        self.client_mac: dict[str, str] = {}    # client IP -> MAC, learned from /menu.ipxe?mac=
         try:
-            self.default_iso: str | None = json.loads(self.SETTINGS.read_text(encoding="utf-8")).get("default_iso")
+            saved = json.loads(self.SETTINGS.read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            self.default_iso = None
+            saved = {}
+        self.default_iso: str | None = saved.get("default_iso")
+        # PCs (by MAC) that already started the selected OS once. They then boot their own disk
+        # by default, so a freshly installed PC never loops back into the installer.
+        self.started: dict[str, str] = saved.get("started", {})
+
+    def _save(self) -> None:
+        DATA.mkdir(parents=True, exist_ok=True)
+        self.SETTINGS.write_text(json.dumps({"default_iso": self.default_iso, "started": self.started}),
+                                 encoding="utf-8")
 
     def set_default(self, iso_name: str | None) -> None:
-        """The ISO that network-booting PCs start automatically (after a short countdown)."""
+        """The ISO that network-booting PCs start automatically (once per PC, after a countdown)."""
         self.default_iso = iso_name
-        DATA.mkdir(parents=True, exist_ok=True)
-        self.SETTINGS.write_text(json.dumps({"default_iso": iso_name}), encoding="utf-8")
+        self.started = {}            # a new choice: every PC gets it once again
+        self._save()
+
+    def already_started(self, mac: str | None) -> bool:
+        return bool(mac) and self.started.get(mac) == self.default_iso
+
+    def mark_started(self, client_ip: str, iso_name: str) -> None:
+        mac = self.client_mac.get(client_ip)
+        if mac and iso_name == self.default_iso and self.started.get(mac) != iso_name:
+            self.started[mac] = iso_name
+            self._save()
 
     def default_entry(self) -> dict | None:
         with self.lock:
@@ -489,17 +509,28 @@ class Config:
 
 # --------------------------------------------------------------------------- iPXE menu
 
-def render_menu(cfg: Config, lib: Library, ip: str | None = None) -> str:
+def boot_stub(cfg: Config, ip: str | None = None) -> str:
+    """First script a PC fetches: it asks for the real menu and says which PC it is."""
+    s = cfg.url(ip)
+    return "\n".join(["#!ipxe", f"chain --replace --autofree {s}/menu.ipxe?mac=${{netX/mac:hexhyp}} || "
+                      f"chain --replace --autofree {s}/menu.ipxe", ""])
+
+
+def render_menu(cfg: Config, lib: Library, ip: str | None = None, mac: str | None = None) -> str:
     s = cfg.url(ip)
     entries = lib.snapshot()
     chosen = lib.default_entry()
-    if chosen:
+    done = chosen is not None and lib.already_started(mac)
+    if chosen and not done:
         default, timeout = f"e_{chosen['id']}", cfg.auto_timeout
     else:
-        default, timeout = "local", cfg.menu_timeout
+        default, timeout = "local", (cfg.auto_timeout if done else cfg.menu_timeout)
     L = ["#!ipxe", f"set server {s}", "", ":start", f"menu NTTW network installer  ({cfg.hostname})"]
-    if chosen:
+    if chosen and not done:
         L.append(f"item --gap --  Starting {chosen['label']} in {timeout} seconds - or pick something else")
+    elif done:
+        L.append(f"item --gap --  This PC already started {chosen['label']} once: starting its own disk in {timeout} s")
+        L.append(f"item --gap --  (to run {chosen['label']} again, pick it below)")
     if entries:
         L.append("item --gap --  ---- Ready to install ----")
         for e in entries:
@@ -549,7 +580,7 @@ def render_menu(cfg: Config, lib: Library, ip: str | None = None) -> str:
           ":nbx_efi",
           "chain --autofree https://boot.netboot.xyz || chain --autofree http://boot.netboot.xyz || goto failed",
           "goto start", "",
-          ":refresh", f"chain --replace --autofree {s}/boot.ipxe", "",
+          ":refresh", f"chain --replace --autofree {s}/menu.ipxe?mac=${{netX/mac:hexhyp}}", "",
           ":local", "echo Booting from local disk ...",
           "iseq ${platform} efi && exit 1 || sanboot --no-describe --drive 0x80 || goto failed", "",
           ":shell", "echo Type 'exit' to return to the menu.", "shell", "goto start", "",
@@ -976,9 +1007,22 @@ class HTTPHandler(BaseHTTPRequestHandler):
         if path in ("/", "/index.html"):
             return self._send_bytes(self._status_page().encode(), "text/html; charset=utf-8", head)
         if path == "/boot.ipxe":
+            return self._send_bytes(boot_stub(self.cfg, self.local_ip).encode(), "text/plain", head)
+        if path == "/menu.ipxe":
+            q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            mac = (q.get("mac") or [""])[0].lower().replace("-", ":")
+            if not re.fullmatch(r"([0-9a-f]{2}:){5}[0-9a-f]{2}", mac):
+                mac = ""
+            if mac:
+                self.lib.client_mac[who] = mac
             chosen = self.lib.default_entry()
-            event(who, f"is starting {chosen['label']} automatically" if chosen else "is showing the NTTW menu")
-            return self._send_bytes(render_menu(self.cfg, self.lib, self.local_ip).encode(), "text/plain", head)
+            if not head:
+                if chosen and self.lib.already_started(mac):
+                    event(who, f"already started {chosen['label']} once - booting its own disk", 120)
+                else:
+                    event(who, f"is starting {chosen['label']} automatically" if chosen else "is showing the NTTW menu")
+            menu = render_menu(self.cfg, self.lib, self.local_ip, mac or None)
+            return self._send_bytes(menu.encode(), "text/plain", head)
         if path == "/winpe/winpeshl.ini":
             return self._send_bytes(winpe_files(self.cfg, "", self.local_ip)[0].encode(), "text/plain", head)
         if m := re.fullmatch(r"/winpe/install-([a-z0-9-]+)\.cmd", path):
@@ -990,6 +1034,8 @@ class HTTPHandler(BaseHTTPRequestHandler):
                 if not head:
                     event(who, f"is loading {e['label']} into memory (takes a minute or two)"
                           if not self.headers.get("Range") else f"is booting {e['label']} from the network", 600)
+                    if e["type"] == "sanboot":
+                        self.lib.mark_started(who, e["iso"])
                 return self._send_file(ISO_DIR / e["iso"], head)
         roots = {"boot": BOOT_DIR, "cache": CACHE_DIR, "windows": WIN_DIR}
         first, _, rest = path.lstrip("/").partition("/")
@@ -998,6 +1044,7 @@ class HTTPHandler(BaseHTTPRequestHandler):
             if first in ("cache", "windows") and not head and (e := self.lib.get(rest.split("/")[0])):
                 if p.name.lower() in (Path(e.get("kernel", "")).name.lower(), "boot.wim"):
                     event(who, f"is loading {e['label']}" + (" (Windows Setup)" if first == "windows" else ""))
+                    self.lib.mark_started(who, e["iso"])     # next network boot: its own disk
             return self._send_file(p, head)
         self.send_error(404)
 
@@ -1065,7 +1112,7 @@ table{{border-collapse:collapse;width:100%}}td,th{{border-bottom:1px solid #ccc;
 <p>Server <b>{self.cfg.ip}</b>, DHCP mode <b>{self.cfg.dhcp_mode}</b>. Start another computer on this
 network and choose <i>Network boot / PXE / IPv4</i> in its boot menu.</p>{busy}
 <table><tr><th>ISO</th><th>Boot method</th><th>Size</th></tr>{rows}</table>
-<p><a href="/boot.ipxe">View the iPXE menu</a></p>"""
+<p><a href="/menu.ipxe">View the iPXE menu</a></p>"""
 
 
 # --------------------------------------------------------------------------- main

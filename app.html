@@ -223,7 +223,9 @@ function step2() {
       <li>Turn it on and keep tapping its boot-menu key: <kbd>F12</kbd> <kbd>F11</kbd> <kbd>F10</kbd> <kbd>F8</kbd> or <kbd>Esc</kbd> (it depends on the brand).</li>
       <li>In the boot menu, choose <b>Network</b>, <b>PXE</b> or <b>IPv4</b>.</li>
       <li>${esc(sel.label)} starts by itself after ${S.timeout} seconds. Then follow its installer.</li>
-    </ol>${windows}
+    </ol>${sel.hint ? `<div class="note warn">${esc(sel.hint)}</div>` : ""}${windows}
+    <p class="meta" style="margin-top:12px">Each PC starts it by itself only once. After the install, booting
+      from the network again starts that PC's own disk, so it never loops back into the installer.</p>
     <div class="note warn">No network option, or a “Secure Boot” error? Open the PC's BIOS settings, turn <b>off Secure Boot</b> and turn <b>on Network/PXE boot</b>.</div>`;
 }
 

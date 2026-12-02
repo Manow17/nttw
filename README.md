@@ -20,12 +20,16 @@ NTTW app opens.
 ## Use
 
 1. Open **NTTW Netboot** and click **Yes** when Windows asks.
-2. Click the operating system you want: **Ubuntu**, **Linux Mint**, **Debian**, or
+2. Click the operating system you want: **Ubuntu**, **Linux Mint**, **Debian**, **Arch Linux**, or
    **Windows 11**. NTTW downloads it (checked against the official checksum) and prepares it.
    ISO files already in your Downloads folder show up too.
 3. When the app says **ready**, connect the other PC to your network **with a cable**. Turn it
    on, tap its boot-menu key (**F12**, F11, F10, F8 or Esc), and choose **Network / PXE**.
-4. The other PC starts the installer by itself.
+4. The other PC starts the installer by itself, once. After the install, it boots its own disk,
+   even if it starts from the network again.
+
+**Arch Linux** starts on a text screen: type `archinstall` and answer its questions. The other
+PC needs internet during the install, so plug its cable into your router.
 
 **Doesn't boot?** Turn off **Secure Boot** and turn on **Network boot / PXE** in the other PC's
 BIOS/UEFI settings.

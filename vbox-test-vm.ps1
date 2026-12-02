@@ -65,10 +65,12 @@ $common = @('--memory', $MemoryMB, '--cpus', $Cpus, '--firmware', $Firmware,
     '--nic1', 'hostonly', '--hostonlyadapter1', $hostOnly.Name)
 if ($Firmware -eq 'efi') {
     # VirtualBox UEFI can only network-boot from virtio-net; Windows Setup needs the Intel NIC.
+    # The NAT card gives installers internet access (Arch, for example, downloads its packages).
     VBox modifyvm $Name @common --nictype1 virtio `
-        --nic2 hostonly --hostonlyadapter2 $hostOnly.Name --nictype2 82540EM --tpm-type 2.0 | Out-Null
+        --nic2 hostonly --hostonlyadapter2 $hostOnly.Name --nictype2 82540EM `
+        --nic3 nat --nictype3 82540EM --tpm-type 2.0 | Out-Null
 } else {
-    VBox modifyvm $Name @common --nictype1 82540EM | Out-Null
+    VBox modifyvm $Name @common --nictype1 82540EM --nic2 nat --nictype2 82540EM | Out-Null
 }
 $cfg = (VBox showvminfo $Name --machinereadable) -join "`n"
 $vmDir = Split-Path -Parent ([regex]::Match($cfg, '(?m)^CfgFile="(.+)"$').Groups[1].Value -replace '\\\\', '\')

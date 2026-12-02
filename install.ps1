@@ -14,7 +14,7 @@ $ProgressPreference = 'SilentlyContinue'   # makes Invoke-WebRequest much faster
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
 $Repo = 'Manow17/nttw'
-$Version = '1.1'
+$Version = '1.2'
 $PythonVersion = '3.13.3'
 $AppFiles = 'netboot.py', 'app.py', 'app.html', 'start.ps1', 'start.bat', 'uninstall.ps1', 'vbox-test-vm.ps1', 'README.md', 'INSTRUCTIONS.txt', 'LICENSE'
 

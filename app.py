@@ -40,6 +40,9 @@ CATALOG = [
     {"id": "debian", "name": "Debian", "ram": 6,
      "blurb": "Rock-solid and simple, with the GNOME desktop.",
      "match": r"^debian-live-[\d.]+-amd64-gnome\.iso$"},
+    {"id": "arch", "name": "Arch Linux", "ram": 4,
+     "blurb": "Minimal and do-it-yourself. Installs from a text screen and needs internet.",
+     "match": r"^archlinux-[\d.]+-x86_64\.iso$"},
     {"id": "windows", "name": "Windows 11", "ram": 4,
      "blurb": "Microsoft only allows downloading it from their website - NTTW picks it up from there.",
      "match": None},
@@ -102,7 +105,22 @@ def resolve_debian() -> dict:
     return {"file": m.group(2), "url": base + m.group(2), "sha256": m.group(1), "version": m.group(3)}
 
 
-RESOLVERS = {"ubuntu": resolve_ubuntu, "mint": resolve_mint, "debian": resolve_debian}
+def resolve_arch() -> dict:
+    base = "https://geo.mirror.pkgbuild.com/iso/latest/"
+    m = re.search(r"^([0-9a-f]{64})\s+\*?(archlinux-(\d{4}\.\d{2}\.\d{2})-x86_64\.iso)$",
+                  fetch_text(base + "sha256sums.txt"), re.M)
+    if not m:
+        raise RuntimeError("could not find the latest Arch Linux release")
+    return {"file": m.group(2), "url": base + m.group(2), "sha256": m.group(1), "version": m.group(3)}
+
+
+RESOLVERS = {"ubuntu": resolve_ubuntu, "mint": resolve_mint, "debian": resolve_debian, "arch": resolve_arch}
+
+# Shown on the "ready" side for OSes that need more than following the installer on screen.
+HINTS = {
+    "arch": "Arch starts on a text screen. Type archinstall and press Enter, then answer its questions. "
+            "The other PC needs internet while installing: plug its cable into your router.",
+}
 
 
 def guess_os(name: str) -> str:
@@ -482,11 +500,14 @@ class App:
                 d["job"] = {"state": j.state, "done": j.done, "total": j.total, "speed": j.speed, "error": j.error}
             found.append(d)
         chosen = self.lib.default_entry()
+        hint = next((HINTS.get(c["id"], "") for c in CATALOG
+                     if c["match"] and default and re.match(c["match"], default, re.I)), "")
         return {
             "version": nb.VERSION, "admin": is_admin(), "host": self.cfg.hostname,
             "catalog": catalog, "others": others, "found": found,
             "selected": {"iso": default, "label": pretty(default) if default else None,
-                         "ready": bool(chosen), "windows": bool(chosen and chosen["type"] == "windows")},
+                         "ready": bool(chosen), "windows": bool(chosen and chosen["type"] == "windows"),
+                         "hint": hint},
             "share": {"state": self.share.state, "error": self.share.error},
             "adapters": [{"ip": ip, "name": self.adapters.get(ip, "")} for ip in self.cfg.ips],
             "events": [dict(e, ago=int(time.time() - e["t"]), text=self._nice(e["text"], entries))
