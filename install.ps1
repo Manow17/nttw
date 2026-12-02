@@ -14,9 +14,9 @@ $ProgressPreference = 'SilentlyContinue'   # makes Invoke-WebRequest much faster
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
 $Repo = 'Manow17/nttw'
-$Version = '1.2'
+$Version = '1.3'
 $PythonVersion = '3.13.3'
-$AppFiles = 'netboot.py', 'app.py', 'app.html', 'start.ps1', 'start.bat', 'uninstall.ps1', 'vbox-test-vm.ps1', 'README.md', 'INSTRUCTIONS.txt', 'LICENSE'
+$AppFiles = 'netboot.py', 'app.py', 'app.html', 'arch-dualboot.sh', 'start.ps1', 'start.bat', 'uninstall.ps1', 'vbox-test-vm.ps1', 'README.md', 'INSTRUCTIONS.txt', 'LICENSE'
 
 function Write-Step($text) { Write-Host "==> $text" -ForegroundColor Cyan }
 function Get-Download($url, $dest) { Invoke-WebRequest -Uri $url -OutFile $dest -UseBasicParsing }

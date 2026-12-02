@@ -31,6 +31,29 @@ NTTW app opens.
 **Arch Linux** starts on a text screen: type `archinstall` and answer its questions. The other
 PC needs internet during the install, so plug its cable into your router.
 
+### Keep Windows (dual boot)
+
+To install Arch **next to** Windows, tick **Keep Windows on the other PC (dual boot)** on the Arch
+card.
+
+1. **On the other PC, in Windows:** right-click Start, open **Disk Management**, right-click **C:**,
+   choose **Shrink Volume**, enter **50000**, and click **Shrink**.
+2. Network-boot it as usual. The installer asks for a user name and password, shows what it will
+   do, and waits for you to type **YES**.
+3. After the restart, a menu lets you pick **Arch Linux** or **Windows**, and it remembers your last
+   choice.
+
+What it promises:
+- **Free space only:** it installs only into the free space, and never deletes, moves, or formats
+  a Windows partition.
+- **Windows' EFI partition:** it reuses it without formatting, and adds its own files next to
+  Windows'.
+- **Refuses rather than guesses:** without Windows or enough free space, it stops and changes
+  nothing.
+
+Tested in VirtualBox on a real Windows 11 install. Every Windows partition and boot file was
+byte-for-byte identical afterwards, and both systems started from the menu.
+
 **Doesn't boot?** Turn off **Secure Boot** and turn on **Network boot / PXE** in the other PC's
 BIOS/UEFI settings.
 

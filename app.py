@@ -120,27 +120,20 @@ RESOLVERS = {"ubuntu": resolve_ubuntu, "mint": resolve_mint, "debian": resolve_d
 HINTS = {
     "arch": "Arch starts on a text screen. Type archinstall and press Enter, then answer its questions. "
             "The other PC needs internet while installing: plug its cable into your router.",
+    "arch_dualboot": "Keep Windows is on. The installer asks for a user name and password, shows exactly "
+                     "what it will do and waits for you to type YES. It only uses free space and stops "
+                     "without changing anything if there is not enough. The other PC needs internet while "
+                     "installing: plug its cable into your router.",
 }
+OPTIONS = {"arch_dualboot"}      # settings the window may change
 
 
 def guess_os(name: str) -> str:
-    n = name.lower()
-    for key, label in (("win", "Windows"), ("ubuntu", "Ubuntu"), ("mint", "Linux Mint"), ("debian", "Debian"),
-                       ("fedora", "Fedora"), ("kali", "Kali Linux"), ("arch", "Arch Linux"), ("pop", "Pop!_OS"),
-                       ("zorin", "Zorin OS"), ("manjaro", "Manjaro"), ("opensuse", "openSUSE")):
-        if key in n:
-            return label
-    return "Operating system"
+    return nb.guess_os(name)
 
 
 def pretty(iso_name: str) -> str:
-    stem = re.sub(r"\.iso$", "", iso_name, flags=re.I)
-    os_name = guess_os(stem)
-    ver = re.search(r"(\d+(?:\.\d+)+|\d{2,})", stem)
-    if os_name == "Windows":
-        os_name = "Windows 11" if "11" in stem else ("Windows 10" if "10" in stem else "Windows")
-        return os_name
-    return f"{os_name} {ver.group(1)}" if ver and os_name != "Operating system" else stem
+    return nb.pretty(iso_name)
 
 
 def same_file(a: Path, b: Path) -> bool:
@@ -500,14 +493,16 @@ class App:
                 d["job"] = {"state": j.state, "done": j.done, "total": j.total, "speed": j.speed, "error": j.error}
             found.append(d)
         chosen = self.lib.default_entry()
-        hint = next((HINTS.get(c["id"], "") for c in CATALOG
-                     if c["match"] and default and re.match(c["match"], default, re.I)), "")
+        sel_id = next((c["id"] for c in CATALOG if c["match"] and default and re.match(c["match"], default, re.I)), "")
+        dual = sel_id == "arch" and bool(self.lib.options.get("arch_dualboot"))
+        hint = HINTS["arch_dualboot"] if dual else HINTS.get(sel_id, "")
         return {
             "version": nb.VERSION, "admin": is_admin(), "host": self.cfg.hostname,
             "catalog": catalog, "others": others, "found": found,
             "selected": {"iso": default, "label": pretty(default) if default else None,
                          "ready": bool(chosen), "windows": bool(chosen and chosen["type"] == "windows"),
-                         "hint": hint},
+                         "hint": hint, "dualboot": dual},
+            "options": dict(self.lib.options),
             "share": {"state": self.share.state, "error": self.share.error},
             "adapters": [{"ip": ip, "name": self.adapters.get(ip, "")} for ip in self.cfg.ips],
             "events": [dict(e, ago=int(time.time() - e["t"]), text=self._nice(e["text"], entries))
@@ -544,6 +539,10 @@ class App:
                 self.download(body["id"])
             elif action == "use":
                 self.use_found(body["path"])
+            elif action == "option":
+                if body.get("name") not in OPTIONS or not isinstance(body.get("value"), bool):
+                    raise ValueError("unknown option")
+                self.lib.set_option(body["name"], body["value"])
             elif action == "select":
                 self.select(body["iso"])
             elif action == "remove":

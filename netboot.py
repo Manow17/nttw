@@ -44,7 +44,7 @@ from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "1.2"
+VERSION = "1.3"
 CACHE_VERSION = "1.0"   # bump only when prepared ISO data must be rebuilt
 ROOT = Path(__file__).resolve().parent
 ISO_DIR = ROOT / "isos"
@@ -150,6 +150,26 @@ def ci_path(root: Path, *parts: str) -> Path | None:
             return None
         cur = match
     return cur
+
+
+def guess_os(name: str) -> str:
+    n = name.lower()
+    for key, label in (("win", "Windows"), ("ubuntu", "Ubuntu"), ("mint", "Linux Mint"), ("debian", "Debian"),
+                       ("fedora", "Fedora"), ("kali", "Kali Linux"), ("arch", "Arch Linux"), ("pop", "Pop!_OS"),
+                       ("zorin", "Zorin OS"), ("manjaro", "Manjaro"), ("opensuse", "openSUSE")):
+        if key in n:
+            return label
+    return "Operating system"
+
+
+def pretty(iso_name: str) -> str:
+    stem = re.sub(r"\.iso$", "", iso_name, flags=re.I)
+    os_name = guess_os(stem)
+    ver = re.search(r"(\d+(?:\.\d+)+|\d{2,})", stem)
+    if os_name == "Windows":
+        os_name = "Windows 11" if "11" in stem else ("Windows 10" if "10" in stem else "Windows")
+        return os_name
+    return f"{os_name} {ver.group(1)}" if ver and os_name != "Operating system" else stem
 
 
 def safe_join(base: Path, rel: str) -> Path | None:
@@ -337,11 +357,17 @@ class Library:
         # PCs (by MAC) that already started the selected OS once. They then boot their own disk
         # by default, so a freshly installed PC never loops back into the installer.
         self.started: dict[str, str] = saved.get("started", {})
+        self.options: dict[str, bool] = saved.get("options", {})   # e.g. {"arch_dualboot": True}
 
     def _save(self) -> None:
         DATA.mkdir(parents=True, exist_ok=True)
-        self.SETTINGS.write_text(json.dumps({"default_iso": self.default_iso, "started": self.started}),
-                                 encoding="utf-8")
+        self.SETTINGS.write_text(json.dumps({"default_iso": self.default_iso, "started": self.started,
+                                             "options": self.options}), encoding="utf-8")
+
+    def set_option(self, name: str, value: bool) -> None:
+        self.options[name] = bool(value)
+        self.started = {}            # the install method changed: every PC gets it once again
+        self._save()
 
     def set_default(self, iso_name: str | None) -> None:
         """The ISO that network-booting PCs start automatically (once per PC, after a countdown)."""
@@ -521,20 +547,24 @@ def render_menu(cfg: Config, lib: Library, ip: str | None = None, mac: str | Non
     entries = lib.snapshot()
     chosen = lib.default_entry()
     done = chosen is not None and lib.already_started(mac)
+    dual = bool(lib.options.get("arch_dualboot"))
+
+    def name(e: dict) -> str:
+        return pretty(e["iso"]) + (" (keep Windows)" if dual and e["type"] == "arch" else "")
     if chosen and not done:
         default, timeout = f"e_{chosen['id']}", cfg.auto_timeout
     else:
         default, timeout = "local", (cfg.auto_timeout if done else cfg.menu_timeout)
     L = ["#!ipxe", f"set server {s}", "", ":start", f"menu NTTW network installer  ({cfg.hostname})"]
     if chosen and not done:
-        L.append(f"item --gap --  Starting {chosen['label']} in {timeout} seconds - or pick something else")
+        L.append(f"item --gap --  Starting {name(chosen)} in {timeout} seconds - or pick something else")
     elif done:
-        L.append(f"item --gap --  This PC already started {chosen['label']} once: starting its own disk in {timeout} s")
-        L.append(f"item --gap --  (to run {chosen['label']} again, pick it below)")
+        L.append(f"item --gap --  Done once on this PC: starting its own disk in {timeout} s")
+        L.append(f"item --gap --  (to start {name(chosen)} again, pick it below)")
     if entries:
         L.append("item --gap --  ---- Ready to install ----")
         for e in entries:
-            L.append(f"item e_{e['id']} {e['label']}  [{e['kind'].split(' (')[0]}]")
+            L.append(f"item e_{e['id']} {name(e)}  [{e['kind'].split(' (')[0]}]")
     else:
         L.append("item --gap --  (nothing to install yet - choose an OS in the NTTW app)")
     if lib.busy:
@@ -551,7 +581,7 @@ def render_menu(cfg: Config, lib: Library, ip: str | None = None, mac: str | Non
 
     for e in entries:
         eid = e["id"]
-        L += [f":e_{eid}", "imgfree", f"echo Starting {e['label']} ..."]
+        L += [f":e_{eid}", "imgfree", f"echo Starting {name(e)} ..."]
         if e["type"] == "windows":
             w = f"{s}/windows/{eid}"
             # wimboot: UEFI uses the image name (--name); BIOS builds a CPIO archive whose
@@ -568,6 +598,9 @@ def render_menu(cfg: Config, lib: Library, ip: str | None = None, mac: str | Non
         else:
             cache = f"{s}/cache/{eid}"
             args = e["args"].format(iso=f"{s}/iso/{eid}.iso", cache=cache)
+            if dual and e["type"] == "arch":
+                # archiso downloads and runs this on its first console: the safe dual-boot installer
+                args += f" script={s}/scripts/arch-dualboot.sh"
             names = " ".join(f"initrd={Path(i).name}" for i in e["initrds"])
             L.append(f"kernel {cache}/{url_path(e['kernel'])} {names} {args} || goto failed")
             L += [f"initrd --name {Path(i).name} {cache}/{url_path(i)} || goto failed" for i in e["initrds"]]
@@ -963,6 +996,16 @@ class TFTPServer:
 
 # --------------------------------------------------------------------------- HTTP
 
+class QuietHTTPServer(ThreadingHTTPServer):
+    """PCs that are booting drop connections all the time; that is normal, not worth a traceback."""
+    daemon_threads = True
+
+    def handle_error(self, request, client_address) -> None:
+        if isinstance(sys.exc_info()[1], (ConnectionError, TimeoutError)):
+            return
+        super().handle_error(request, client_address)
+
+
 class HTTPHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = f"NTTW-netboot/{VERSION}"
@@ -1008,6 +1051,22 @@ class HTTPHandler(BaseHTTPRequestHandler):
             return self._send_bytes(self._status_page().encode(), "text/html; charset=utf-8", head)
         if path == "/boot.ipxe":
             return self._send_bytes(boot_stub(self.cfg, self.local_ip).encode(), "text/plain", head)
+        if path == "/scripts/arch-dualboot.sh":
+            try:
+                text = (ROOT / "arch-dualboot.sh").read_text(encoding="utf-8")
+            except OSError:
+                return self.send_error(404)
+            text = text.replace("\r\n", "\n").replace("@@SERVER@@", self.cfg.url(self.local_ip))
+            if not head:
+                event(who, "is running the Keep-Windows Arch installer")
+            return self._send_bytes(text.encode(), "text/plain", head)
+        if path == "/report":
+            # progress messages from the dual-boot installer, shown in the app's activity list
+            q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            msg = re.sub(r"[^\w .,:;()/+'-]", "", (q.get("msg") or [""])[0])[:140]
+            if msg and not head:
+                event(who, msg, 5)
+            return self._send_bytes(b"ok", "text/plain", head)
         if path == "/menu.ipxe":
             q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
             mac = (q.get("mac") or [""])[0].lower().replace("-", ":")
@@ -1018,9 +1077,9 @@ class HTTPHandler(BaseHTTPRequestHandler):
             chosen = self.lib.default_entry()
             if not head:
                 if chosen and self.lib.already_started(mac):
-                    event(who, f"already started {chosen['label']} once - booting its own disk", 120)
+                    event(who, f"already started {pretty(chosen['iso'])} once - booting its own disk", 120)
                 else:
-                    event(who, f"is starting {chosen['label']} automatically" if chosen else "is showing the NTTW menu")
+                    event(who, f"is starting {pretty(chosen['iso'])} automatically" if chosen else "is showing the NTTW menu")
             menu = render_menu(self.cfg, self.lib, self.local_ip, mac or None)
             return self._send_bytes(menu.encode(), "text/plain", head)
         if path == "/winpe/winpeshl.ini":
@@ -1144,7 +1203,7 @@ def start_servers(cfg: Config, lib: Library) -> ThreadingHTTPServer | None:
     """Start HTTP once and DHCP + TFTP on every adapter. Returns None if nothing could start."""
     HTTPHandler.cfg, HTTPHandler.lib = cfg, lib
     try:
-        httpd = ThreadingHTTPServer(("", cfg.http_port), HTTPHandler)
+        httpd = QuietHTTPServer(("", cfg.http_port), HTTPHandler)
     except OSError as e:
         log("ERROR", f"could not open HTTP port {cfg.http_port}: {e} (is NTTW already running?)")
         return None

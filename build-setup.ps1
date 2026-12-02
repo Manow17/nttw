@@ -2,7 +2,7 @@
 # The Setup.exe unpacks the files and runs install.ps1 (which downloads Python and the boot loaders).
 $ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
-$files = 'install.ps1', 'netboot.py', 'app.py', 'app.html', 'start.ps1', 'start.bat', 'uninstall.ps1', 'vbox-test-vm.ps1',
+$files = 'install.ps1', 'netboot.py', 'app.py', 'app.html', 'arch-dualboot.sh', 'start.ps1', 'start.bat', 'uninstall.ps1', 'vbox-test-vm.ps1',
          'README.md', 'INSTRUCTIONS.txt', 'LICENSE'
 
 $dist = Join-Path $here 'dist'

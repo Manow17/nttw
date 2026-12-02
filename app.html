@@ -54,6 +54,8 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .note.warn { background: var(--warn-bg); color: var(--warn); }
 .note.bad { background: var(--bad-bg); color: var(--bad); }
 .empty { color: var(--muted); font-size: 14px; }
+.toggle { display: flex; gap: 8px; align-items: center; font-size: 13.5px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); cursor: pointer; }
+.toggle input { width: 16px; height: 16px; accent-color: var(--accent); }
 .ready-title { font-size: 18px; font-weight: 700; color: var(--ok); margin: 0 0 10px; }
 ol.howto { margin: 0; padding-left: 22px; display: grid; gap: 8px; }
 ol.howto b { font-weight: 650; }
@@ -181,11 +183,14 @@ function catalogCard(c) {
   else if (c.error) act = `<div class="err">Can't reach the download site right now.</div>`;
   else act = `<span class="meta">Checking for the newest version…</span>`;
   const selected = c.iso && c.iso.selected;
+  const dual = c.id === "arch"
+    ? `<label class="toggle"><input type="checkbox" data-opt="arch_dualboot" ${S.options.arch_dualboot ? "checked" : ""}>
+         Keep Windows on the other PC (dual boot)</label>` : "";
   return `<div class="card ${selected ? "selected" : ""}">
     <div class="name">${esc(c.name)} <span class="chip">${esc(c.version)}</span></div>
     <div class="blurb">${esc(c.blurb)}</div>
     <div class="meta">The other PC needs ${c.ram} GB+ memory</div>
-    <div class="actions">${act}</div></div>`;
+    <div class="actions">${act}</div>${dual}</div>`;
 }
 
 function isoCard(iso) {
@@ -217,8 +222,11 @@ function step2() {
       : sh.state === "error" ? `<div class="note bad">Could not set up the Windows share: ${esc(sh.error)}</div>`
       : `<div class="note">Setting up the Windows share…</div>`;
   }
-  return `<p class="ready-title">✓ ${esc(sel.label)} is ready</p>
-    <ol class="howto">
+  const shrink = sel.dualboot ? `<li><b>First, on the other PC in Windows, make free space:</b> right-click Start,
+        open <b>Disk Management</b>, right-click <b>C:</b>, choose <b>Shrink Volume</b>, enter <b>50000</b> and click
+        <b>Shrink</b>. Have your BitLocker recovery key ready (aka.ms/myrecoverykey).</li>` : "";
+  return `<p class="ready-title">✓ ${esc(sel.label)}${sel.dualboot ? " (keep Windows)" : ""} is ready</p>
+    <ol class="howto">${shrink}
       <li>Connect the other PC to the same router or network as this PC, <b>with a network cable</b>.</li>
       <li>Turn it on and keep tapping its boot-menu key: <kbd>F12</kbd> <kbd>F11</kbd> <kbd>F10</kbd> <kbd>F8</kbd> or <kbd>Esc</kbd> (it depends on the brand).</li>
       <li>In the boot menu, choose <b>Network</b>, <b>PXE</b> or <b>IPv4</b>.</li>
@@ -254,6 +262,14 @@ async function tick() {
     if (++failures > 3 || stopping) $("stopped").classList.add("on");
   }
 }
+
+document.addEventListener("change", async (ev) => {
+  const box = ev.target.closest("[data-opt]");
+  if (!box) return;
+  box.disabled = true;
+  await api("option", {name: box.dataset.opt, value: box.checked}).catch(() => {});
+  tick();
+});
 
 document.addEventListener("click", async (ev) => {
   const b = ev.target.closest("[data-act]");

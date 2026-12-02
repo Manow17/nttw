@@ -8,6 +8,10 @@ NTTW NETBOOT - install an operating system without a USB stick
    "Network", "PXE" or "IPv4".
 4. The other PC starts the installer by itself. Follow the installer.
 
+Keep Windows and add Arch (dual boot): tick "Keep Windows" on the Arch card.
+First, in Windows on the other PC: Disk Management > right-click C: >
+Shrink Volume > 50000 > Shrink. The installer asks you to type YES.
+
 If the other PC has no network option or shows a Secure Boot error:
 open its BIOS settings, turn OFF Secure Boot and turn ON Network/PXE boot.
 
